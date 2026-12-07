@@ -1,0 +1,90 @@
+{
+ "start": "2006-11-30",
+ "indices": [
+  {
+   "ticker": "^GSPC",
+   "name": "S&P 500",
+   "region": "United States"
+  },
+  {
+   "ticker": "^IXIC",
+   "name": "Nasdaq Composite",
+   "region": "United States"
+  },
+  {
+   "ticker": "^DJI",
+   "name": "Dow Jones Industrial Average",
+   "region": "United States"
+  },
+  {
+   "ticker": "^RUT",
+   "name": "Russell 2000",
+   "region": "United States"
+  },
+  {
+   "ticker": "^GSPTSE",
+   "name": "S&P/TSX Composite",
+   "region": "Canada"
+  },
+  {
+   "ticker": "^STOXX50E",
+   "name": "Euro Stoxx 50",
+   "region": "Europe"
+  },
+  {
+   "ticker": "^FTSE",
+   "name": "FTSE 100",
+   "region": "United Kingdom"
+  },
+  {
+   "ticker": "^GDAXI",
+   "name": "DAX",
+   "region": "Germany"
+  },
+  {
+   "ticker": "^FCHI",
+   "name": "CAC 40",
+   "region": "France"
+  },
+  {
+   "ticker": "^N225",
+   "name": "Nikkei 225",
+   "region": "Japan"
+  },
+  {
+   "ticker": "^HSI",
+   "name": "Hang Seng",
+   "region": "Hong Kong"
+  },
+  {
+   "ticker": "000001.SS",
+   "name": "Shanghai Composite",
+   "region": "China"
+  },
+  {
+   "ticker": "^KS11",
+   "name": "KOSPI",
+   "region": "South Korea"
+  },
+  {
+   "ticker": "^AXJO",
+   "name": "S&P/ASX 200",
+   "region": "Australia"
+  },
+  {
+   "ticker": "^BSESN",
+   "name": "BSE Sensex",
+   "region": "India"
+  },
+  {
+   "ticker": "^BVSP",
+   "name": "Bovespa",
+   "region": "Brazil"
+  },
+  {
+   "ticker": "^MXX",
+   "name": "IPC Mexico",
+   "region": "Mexico"
+  }
+ ]
+}

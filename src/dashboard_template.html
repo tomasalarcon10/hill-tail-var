@@ -1,0 +1,200 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fat tails and VaR: Hill estimator dashboard</title>
+<script src="https://cdn.plot.ly/plotly-2.35.2.min.js"></script>
+<style>
+  :root { --ink:#1F2430; --muted:#5B6475; --line:#E3E7EE; --bg:#F6F7F9; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:Calibri, "Segoe UI", Arial, sans-serif; color:var(--ink); background:var(--bg); }
+  header { padding:18px 28px 4px; }
+  h1 { margin:0; font-size:24px; }
+  header p { margin:4px 0 0; color:var(--muted); font-size:14px; }
+  .bar { display:flex; flex-wrap:wrap; gap:14px; align-items:end; padding:12px 28px; }
+  .bar label { display:block; font-size:12px; color:var(--muted); text-transform:uppercase; letter-spacing:.04em; margin-bottom:3px; }
+  select { padding:7px 8px; border:1px solid #CBD2DC; border-radius:6px; font:inherit; font-size:15px; min-width:220px; background:white; }
+  .chips { display:flex; gap:6px; flex-wrap:wrap; }
+  .chip { padding:6px 10px; border:1px solid #CBD2DC; border-radius:16px; background:white; cursor:pointer; font-size:13px; }
+  .chip.on { color:white; border-color:transparent; }
+  .wrap { padding:0 28px 28px; }
+  .kpis { display:grid; grid-template-columns:repeat(5, 1fr); gap:10px; }
+  .kpi { background:white; border:1px solid var(--line); border-radius:10px; padding:10px 12px; }
+  .kpi .v { font-size:22px; font-weight:700; }
+  .kpi .l { font-size:12px; color:var(--muted); }
+  .card { background:white; border:1px solid var(--line); border-radius:10px; padding:12px 14px; }
+  .g2 { display:grid; grid-template-columns:1fr 1fr; gap:14px; margin-top:14px; }
+  table { width:100%; border-collapse:collapse; font-size:13px; }
+  th, td { padding:6px; text-align:right; border-bottom:1px solid var(--line); }
+  th:first-child, td:first-child { text-align:left; }
+  th { color:var(--muted); font-weight:600; }
+  .bad { color:#B3412E; font-weight:700; } .ok { color:#00798C; font-weight:700; }
+  .note { font-size:12px; color:var(--muted); margin-top:8px; line-height:1.4; }
+  .dot { display:inline-block; width:10px; height:10px; border-radius:5px; margin-right:6px; vertical-align:middle; }
+  @media (max-width: 1000px) { .g2 { grid-template-columns:1fr; } .kpis { grid-template-columns:repeat(2, 1fr); } }
+</style>
+</head>
+<body>
+<header>
+  <h1>Fat tails: why the Gaussian VaR underestimates risk</h1>
+  <p>20 years of daily returns for 17 equity indices. Hill tail index, five rolling one-day VaR models and their out-of-sample violations.</p>
+</header>
+<div class="bar">
+  <div><label>Index</label><select id="ix"></select></div>
+  <div><label>VaR confidence</label><select id="lv"></select></div>
+  <div><label>Models on the chart</label><div class="chips" id="chips"></div></div>
+</div>
+<div class="wrap">
+  <div class="kpis" id="kpis"></div>
+  <div class="card" style="margin-top:14px"><div id="tl" style="height:380px"></div></div>
+  <div class="g2">
+    <div class="card"><b>Backtest at the selected level</b><table id="tbl"></table>
+      <div class="note">Kupiec: is the number of violations right? Christoffersen (conditional coverage): right number and no clustering? p &lt; 0.05 rejects the model. Basel traffic light counts non-overlapping 250-day blocks at 99%: green 0-4 violations, yellow 5-9, red 10+.</div></div>
+    <div class="card"><div id="hp" style="height:380px"></div></div>
+  </div>
+  <div class="g2">
+    <div class="card"><div id="ll" style="height:430px"></div></div>
+    <div class="card"><div id="sf" style="height:430px"></div></div>
+  </div>
+  <div class="note">Everything on this page is computed in the browser from the embedded returns, with the same code as <code>src/tail.py</code>; <code>tests/dashboard_test.js</code> checks it against Python for every index.</div>
+</div>
+<script>
+const CFG = /*CFG*/{};
+const M = CFG.meta, METHODS = M.methods, LEVELS = M.levels;
+const COL = {gaussian: "#D9822B", ewma_gaussian: "#E8B04B", historical: "#7A4FA0", hill: "#5FA8D3", filtered_hill: "#00798C"};
+const SHORT = {gaussian: "Gaussian", ewma_gaussian: "Gaussian EWMA", historical: "Historical", hill: "Hill", filtered_hill: "Filtered Hill"};
+
+function erfc(x) {
+  if (x < 0) return 2 - erfc(-x);
+  if (x < 2.5) { let s = 0, t = x, n = 0; while (n < 200) { const term = t / (2 * n + 1); s += term; n++; t *= -x * x / n; if (Math.abs(term) < 1e-18) break; } return 1 - 2 / Math.sqrt(Math.PI) * s; }
+  let f = 0; for (let k = 120; k >= 1; k--) f = (k / 2) / (x + f); return Math.exp(-x * x) / Math.sqrt(Math.PI) / (x + f);
+}
+const descSorted = a => { const s = Float64Array.from(a).sort(); s.reverse(); return s; };
+function hillCurve(x, kmax) {
+  const s = descSorted(x), n = s.length; let km = kmax == null ? n - 1 : Math.min(kmax, n - 1);
+  let pos = 0; for (const v of s) if (v > 0) pos++; km = Math.min(km, pos - 1);
+  const out = new Array(km); let cs = 0;
+  for (let k = 1; k <= km; k++) { cs += Math.log(s[k - 1]); out[k - 1] = 1 / (cs / k - Math.log(s[k])); }
+  return out;
+}
+function hillTop(s, k) { let c = 0; for (let i = 0; i < k; i++) c += Math.log(s[i]); return 1 / (c / k - Math.log(s[k])); }
+function ewmaSigma(r) {
+  const n = r.length, lam = M.ewma_lambda, seed = M.warmup - M.evt_window, sig = new Array(n).fill(NaN);
+  let v = 0; for (let i = 0; i < seed; i++) v += r[i] * r[i]; v /= seed;
+  for (let t = seed; t < n; t++) { if (t > seed) v = lam * v + (1 - lam) * r[t - 1] * r[t - 1]; sig[t] = Math.sqrt(v); }
+  return sig;
+}
+function rollingVar(r) {
+  const n = r.length, L = r.map(x => -x), sig = ewmaSigma(r), zres = L.map((x, i) => x / sig[i]);
+  const GW = M.gauss_window, HW = M.hist_window, EW = M.evt_window, K = M.evt_k, W0 = M.warmup;
+  const out = {}; for (const m of METHODS) { out[m] = {}; for (const q of LEVELS) out[m][q] = []; }
+  const T = []; for (let t = W0; t < n; t++) {
+    T.push(t);
+    let mu = 0; for (let i = t - GW; i < t; i++) mu += r[i]; mu /= GW;
+    let ss = 0; for (let i = t - GW; i < t; i++) ss += (r[i] - mu) ** 2; const sd = Math.sqrt(ss / (GW - 1));
+    const hw = descSorted(L.slice(t - HW, t)), ew = descSorted(L.slice(t - EW, t)), zw = descSorted(zres.slice(t - EW, t));
+    const ae = hillTop(ew, K), az = hillTop(zw, K);
+    for (const q of LEVELS) { const z = M.z[String(q)];
+      out.gaussian[q].push(-mu + z * sd);
+      out.ewma_gaussian[q].push(z * sig[t]);
+      out.historical[q].push(hw[Math.floor(HW * (1 - q) + 1e-9)]);
+      out.hill[q].push(ew[K] * Math.pow(K / (EW * (1 - q)), 1 / ae));
+      out.filtered_hill[q].push(sig[t] * zw[K] * Math.pow(K / (EW * (1 - q)), 1 / az)); }
+  }
+  return {t: T, loss: T.map(t => L[t]), var: out};
+}
+const xlogy = (x, y) => x === 0 ? 0 : x * Math.log(y);
+const chi2sf1 = x => erfc(Math.sqrt(Math.max(x, 0) / 2));
+function kupiec(n, x, p) { const ph = x / n; const lr = -2 * (xlogy(n - x, 1 - p) + xlogy(x, p) - xlogy(n - x, 1 - ph) - xlogy(x, ph)); return [lr, chi2sf1(lr)]; }
+function christoffersen(h) {
+  let n00 = 0, n01 = 0, n10 = 0, n11 = 0;
+  for (let i = 1; i < h.length; i++) { const a = h[i - 1], b = h[i]; if (!a && !b) n00++; else if (!a && b) n01++; else if (a && !b) n10++; else n11++; }
+  const p01 = n00 + n01 ? n01 / (n00 + n01) : 0, p11 = n10 + n11 ? n11 / (n10 + n11) : 0, p = (n01 + n11) / (n00 + n01 + n10 + n11);
+  const l0 = xlogy(n00 + n10, 1 - p) + xlogy(n01 + n11, p), l1 = xlogy(n00, 1 - p01) + xlogy(n01, p01) + xlogy(n10, 1 - p11) + xlogy(n11, p11);
+  const lr = -2 * (l0 - l1); return [lr, chi2sf1(lr)];
+}
+function trafficLight(h, w = 250) { const o = {blocks: 0, green: 0, yellow: 0, red: 0};
+  for (let i = 0; i + w <= h.length; i += w) { let s = 0; for (let j = i; j < i + w; j++) s += h[j]; o.blocks++; if (s <= 4) o.green++; else if (s <= 9) o.yellow++; else o.red++; }
+  return o; }
+function backtest(loss, v, q) {
+  const h = loss.map((x, i) => x > v[i] ? 1 : 0), n = h.length, x = h.reduce((a, b) => a + b, 0);
+  const [lp, pp] = kupiec(n, x, 1 - q), [li, pi] = christoffersen(h);
+  const o = {n, violations: x, expected: n * (1 - q), ratio: x / (n * (1 - q)), lr_pof: lp, p_pof: pp, lr_ind: li, p_ind: pi, lr_cc: lp + li, p_cc: Math.exp(-(lp + li) / 2)};
+  if (q === 0.99) o.traffic_light = trafficLight(h);
+  return o;
+}
+function surface(loss, dates, S) {
+  const ends = [], Z = [], kmax = Math.max(...S.ks);
+  for (let e = S.window; e <= loss.length; e += S.step) { const c = hillCurve(loss.slice(e - S.window, e), kmax); Z.push(S.ks.map(k => c[k - 1])); ends.push(dates[e - 1]); }
+  return {dates: ends, alpha: Z};
+}
+window.__api = {hillCurve, rollingVar, backtest, surface, erfc, kupiec, christoffersen};
+
+// ---------- page ----------
+const $ = id => document.getElementById(id);
+const cache = {};
+function compute(t) {
+  if (cache[t]) return cache[t];
+  const d = CFG.data[t], r = d.r, R = rollingVar(r), bt = {};
+  for (const m of METHODS) { bt[m] = {}; for (const q of LEVELS) bt[m][q] = backtest(R.loss, R.var[m][q], q); }
+  const S = surface(r.map(x => -x), d.d0, CFG.surf);
+  return (cache[t] = {R, bt, hc: hillCurve(r.map(x => -x), Math.floor(0.10 * r.length)), S});
+}
+CFG.order.forEach(t => { const o = document.createElement("option"); o.value = t; o.textContent = `${CFG.indices[t].name} (${CFG.indices[t].region})`; $("ix").appendChild(o); });
+LEVELS.forEach(q => { const o = document.createElement("option"); o.value = q; o.textContent = (q * 100) + "%"; $("lv").appendChild(o); });
+$("ix").value = CFG.order.includes("^GSPC") ? "^GSPC" : CFG.order[0]; $("lv").value = 0.99;
+const shown = new Set(["gaussian", "filtered_hill"]);
+METHODS.forEach(m => { const c = document.createElement("span"); c.className = "chip"; c.textContent = SHORT[m]; c.dataset.m = m;
+  c.onclick = () => { shown.has(m) ? shown.delete(m) : shown.add(m); render(); }; $("chips").appendChild(c); });
+$("ix").onchange = render; $("lv").onchange = render;
+const lay = (title, x, y, extra = {}) => ({title: {text: title, font: {size: 15, color: "#1F2430"}, x: 0.02}, margin: {l: 55, r: 15, t: 45, b: 45}, paper_bgcolor: "white", plot_bgcolor: "white",
+  font: {family: "Calibri, Arial", color: "#5B6475", size: 12}, xaxis: {title: x, gridcolor: "#E3E7EE"}, yaxis: {title: y, gridcolor: "#E3E7EE", zerolinecolor: "#9AA3B2"}, legend: {orientation: "h", y: -0.18}, ...extra});
+const f2 = (x, d = 2) => Number.isFinite(x) ? x.toFixed(d) : "n/a";
+function render() {
+  const t = $("ix").value, q = +$("lv").value, I = CFG.indices[t], C = compute(t), d = CFG.data[t];
+  document.querySelectorAll(".chip").forEach(c => { const on = shown.has(c.dataset.m); c.classList.toggle("on", on); c.style.background = on ? COL[c.dataset.m] : "white"; });
+  const g = C.bt.gaussian[q], fh = C.bt.filtered_hill[q];
+  const K = [[`${f2(I.alpha.alpha)}`, `Hill tail index, worst 2.5% of days (95%: ${f2(I.alpha.ci[0])} to ${f2(I.alpha.ci[1])})`],
+             [`${f2(I.kurt, 1)}`, "Excess kurtosis (Gaussian = 0)"],
+             [`${f2(I.worst.return * 100, 1)}%`, `Worst day, ${I.worst.date}`],
+             [`${g.violations} vs ${f2(g.expected, 0)}`, `Gaussian ${q * 100}% VaR violations vs expected (${f2(g.ratio)}x)`],
+             [`${fh.violations} vs ${f2(fh.expected, 0)}`, `Filtered Hill ${q * 100}% VaR violations vs expected (${f2(fh.ratio)}x)`]];
+  $("kpis").innerHTML = K.map(([v, l]) => `<div class="kpi"><div class="v">${v}</div><div class="l">${l}</div></div>`).join("");
+  const dates = C.R.t.map(i => d.d0[i]);
+  const tr = [{x: dates, y: C.R.loss.map(x => x * 100), mode: "lines", name: "Daily loss", line: {color: "#9AA3B2", width: 0.8}, hoverinfo: "skip"}];
+  for (const m of METHODS) if (shown.has(m)) {
+    const v = C.R.var[m][q]; tr.push({x: dates, y: v.map(x => x * 100), name: `${SHORT[m]} VaR`, line: {color: COL[m], width: 1.6}});
+    const hx = [], hy = []; C.R.loss.forEach((x, i) => { if (x > v[i]) { hx.push(dates[i]); hy.push(x * 100); } });
+    tr.push({x: hx, y: hy, mode: "markers", name: `${SHORT[m]} breaches (${hx.length})`, marker: {color: COL[m], size: 7, symbol: "circle-open", line: {width: 2}}});
+  }
+  Plotly.react("tl", tr, lay(`${I.name}: daily losses, ${q * 100}% one-day VaR and its breaches (out of sample, ${dates[0]} to ${dates[dates.length - 1]})`, "", "Loss (%)", {yaxis: {title: "Loss (%)", range: [-4, Math.max(...C.R.loss) * 105], gridcolor: "#E3E7EE"}}), {displayModeBar: false, responsive: true});
+  $("tbl").innerHTML = `<tr><th>Model</th><th>Violations</th><th>Expected</th><th>Ratio</th><th>Kupiec p</th><th>Cond. cov. p</th><th>Traffic light 99%</th></tr>` +
+    METHODS.map(m => { const b = C.bt[m][q], tl = C.bt[m][0.99].traffic_light;
+      return `<tr><td><span class="dot" style="background:${COL[m]}"></span>${SHORT[m]}</td><td>${b.violations}</td><td>${f2(b.expected, 1)}</td><td class="${b.ratio > 1.5 ? "bad" : b.ratio < 1.25 && b.ratio > 0.6 ? "ok" : ""}">${f2(b.ratio)}</td>
+        <td class="${b.p_pof < 0.05 ? "bad" : "ok"}">${b.p_pof < 0.001 ? "<0.001" : f2(b.p_pof, 3)}</td><td class="${b.p_cc < 0.05 ? "bad" : "ok"}">${b.p_cc < 0.001 ? "<0.001" : f2(b.p_cc, 3)}</td>
+        <td>${tl.green} / ${tl.yellow} / <span class="${tl.red ? "bad" : ""}">${tl.red}</span></td></tr>`; }).join("");
+  const hc = C.hc, ks = hc.map((_, i) => i + 1);
+  Plotly.react("hp", [{x: ks, y: hc.map((a, i) => a * (1 + 1.96 / Math.sqrt(i + 1))), line: {width: 0}, showlegend: false, hoverinfo: "skip"},
+                      {x: ks, y: hc.map((a, i) => a * (1 - 1.96 / Math.sqrt(i + 1))), fill: "tonexty", fillcolor: "rgba(0,121,140,0.15)", line: {width: 0}, name: "95% band"},
+                      {x: ks, y: hc, line: {color: "#00798C", width: 2}, name: "Hill alpha(k)"},
+                      {x: [I.alpha.k], y: [hc[I.alpha.k - 1]], mode: "markers", marker: {color: "#1F2430", size: 9}, name: "k = 2.5% of days"}],
+    lay("Hill plot: tail index against the number of tail days k", "k (largest losses used)", "alpha", {yaxis: {title: "alpha", range: [0, 8], gridcolor: "#E3E7EE"}, shapes: [{type: "line", x0: 0, x1: hc.length, y0: 4, y1: 4, line: {color: "#B3412E", dash: "dot"}}]}), {displayModeBar: false, responsive: true});
+  const L = Float64Array.from(d.r.map(x => -x)).sort().reverse(), n = L.length, m = Math.floor(0.1 * n);
+  let mu = 0; for (const x of d.r) mu += x; mu /= n; let ss = 0; for (const x of d.r) ss += (x - mu) ** 2; const sd = Math.sqrt(ss / (n - 1));
+  const xs = []; for (let i = 0; i < 120; i++) xs.push(Math.exp(Math.log(L[m - 1]) + i / 119 * (Math.log(L[0] * 1.3) - Math.log(L[m - 1]))));
+  const k = I.alpha.k, a = I.alpha.alpha;
+  Plotly.react("ll", [{x: Array.from(L.slice(0, m)).map(x => x * 100), y: Array.from({length: m}, (_, i) => (i + 1) / n), mode: "markers", name: "Observed", marker: {color: "#1F2430", size: 4}},
+                      {x: xs.map(x => x * 100), y: xs.map(x => 0.5 * erfc((x + mu) / sd / Math.SQRT2)), name: "Gaussian", line: {color: "#D9822B", width: 3, dash: "dash"}},
+                      {x: xs.map(x => x * 100), y: xs.map(x => (k / n) * Math.pow(x / L[k], -a)), name: `Power law (alpha ${f2(a)})`, line: {color: "#00798C", width: 3}}],
+    lay("Tail on log-log axes: share of days with a loss at least x", "Daily loss (%)", "Probability", {xaxis: {type: "log", title: "Daily loss (%)", gridcolor: "#E3E7EE"}, yaxis: {type: "log", title: "Probability", range: [Math.log10(0.5 / n), Math.log10(0.12)], gridcolor: "#E3E7EE"}}), {displayModeBar: false, responsive: true});
+  const S = C.S, zT = CFG.surf.ks.map((_, j) => S.alpha.map(row => row[j]));
+  Plotly.react("sf", [{type: "surface", x: S.dates, y: CFG.surf.fracs.map(f => f * 100), z: zT, cmin: 1.5, cmax: 6,
+                       colorscale: [[0, "#8E2C1F"], [0.35, "#E39B7B"], [0.7, "#BFD9DD"], [1, "#00798C"]], colorbar: {title: "alpha", len: 0.7}}],
+    {...lay("Rolling 4-year Hill alpha across tail thresholds", "", ""), scene: {xaxis: {title: {text: "Window end"}}, yaxis: {title: {text: "Tail % of days"}}, zaxis: {title: {text: "alpha"}}, camera: {eye: {x: -1.6, y: -1.6, z: 0.75}}}}, {displayModeBar: false, responsive: true});
+  window.__last = {t, q, g: g.violations, fh: fh.violations};
+}
+render();
+</script>
+</body>
+</html>
